@@ -1,0 +1,632 @@
+---
+title: "Task 4 EDM - XAI3"
+author: "Mar and Ana"
+date: "2026-05-05"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+#### Cargar las librerías:
+
+```{r}
+library(dplyr)
+library(ggplot2)
+library(pdp)
+library(ranger)
+library(randomForest)
+library(gridExtra)
+library(patchwork)
+```
+
+## Ejercicio 1
+
+```{r}
+#datos
+data <- read.csv('2º CUATRI/EDM/ACADEMIC WORKS/UNIT3/XAI3/day.csv')
+
+data$dteday <- as.Date(data$dteday)
+
+data <- data %>%
+  mutate(
+    season_2 = ifelse(season == 2, 1, 0),
+    season_3 = ifelse(season == 3, 1, 0),
+    season_4 = ifelse(season == 4, 1, 0),
+    
+    MISTY = ifelse(weathersit == 2, 1, 0),
+    RAIN = ifelse(weathersit %in% c(3, 4), 1, 0),
+    
+    temp_real = temp * 47 - 8,
+    hum_real = hum * 100,
+    wind_real = windspeed * 67,
+    
+    days_since_2011 = as.numeric(dteday - as.Date("2011-01-01"))
+  )
+
+bike_data <- data %>%
+  select(
+    cnt,
+    days_since_2011,
+    temp_real,
+    hum_real,
+    wind_real,
+    season_2,
+    season_3,
+    season_4,
+    holiday,
+    workingday,
+    MISTY,
+    RAIN
+  )
+```
+
+```{r}
+#dividir train test 
+set.seed(123)
+
+train_index <- sample(
+  1:nrow(bike_data),
+  size = 0.8 * nrow(bike_data)
+)
+
+train_data <- bike_data[train_index, ]
+test_data <- bike_data[-train_index, ]
+```
+
+```{r}
+#random forest
+set.seed(123)
+
+rf_model <- ranger(
+  cnt ~ .,
+  data = train_data,
+  num.trees = 500,
+  mtry = 4,
+  importance = "permutation"
+)
+```
+
+```{r}
+#métricas
+pred_test <- predict(rf_model, data = test_data)$predictions
+
+RMSE <- sqrt(mean((test_data$cnt - pred_test)^2))
+MAE <- mean(abs(test_data$cnt - pred_test))
+R2 <- cor(test_data$cnt, pred_test)^2
+```
+
+
+```{r}
+RMSE
+MAE
+R2
+```
+
+
+```{r}
+rf_model$variable.importance
+
+#importancia de variables
+var_imp <- data.frame(
+  variable = names(rf_model$variable.importance),
+  importance = rf_model$variable.importance
+)
+
+var_imp <- var_imp[order(var_imp$importance, decreasing = TRUE), ]
+
+ggplot(var_imp, aes(x = reorder(variable, importance), y = importance)) +
+  geom_col() +
+  coord_flip() +
+  labs(
+    title = "Variable Importance - Random Forest",
+    x = "Variable",
+    y = "Importance"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+#función pdp
+manual_pdp <- function(model, data, variable, grid_points = 20) {
+  
+  values <- seq(
+    min(data[[variable]], na.rm = TRUE),
+    max(data[[variable]], na.rm = TRUE),
+    length.out = grid_points
+  )
+  
+  pdp_result <- data.frame(
+    variable_value = values,
+    yhat = NA
+  )
+  
+  for (i in seq_along(values)) {
+    
+    new_data <- data
+    new_data[[variable]] <- values[i]
+    
+    predictions <- predict(model, data = new_data)$predictions
+    
+    pdp_result$yhat[i] <- mean(predictions)
+  }
+  
+  names(pdp_result)[1] <- variable
+  
+  return(pdp_result)
+}
+```
+
+```{r}
+#calculo PDP
+pdp_days <- manual_pdp(
+  model = rf_model,
+  data = train_data,
+  variable = "days_since_2011",
+  grid_points = 20
+)
+
+pdp_temp <- manual_pdp(
+  model = rf_model,
+  data = train_data,
+  variable = "temp_real",
+  grid_points = 20
+)
+
+pdp_hum <- manual_pdp(
+  model = rf_model,
+  data = train_data,
+  variable = "hum_real",
+  grid_points = 20
+)
+
+pdp_wind <- manual_pdp(
+  model = rf_model,
+  data = train_data,
+  variable = "wind_real",
+  grid_points = 20
+)
+```
+
+```{r}
+#days
+plot_days <- ggplot(pdp_days, aes(x = days_since_2011, y = yhat)) +
+  geom_line(color = "black", linewidth = 1.2) +
+  geom_rug(
+    data = train_data,
+    aes(x = days_since_2011),
+    inherit.aes = FALSE,
+    sides = "b",
+    alpha = 0.5
+  ) +
+  labs(
+    x = "Days since 2011",
+    y = "Predicted number of bike rentals"
+  ) +
+  scale_y_continuous(
+    limits = c(0, 6000),
+    breaks = c(0, 2000, 4000)
+  ) +
+  theme_bw() +
+  theme(
+    panel.grid.major = element_line(color = "grey80"),
+    panel.grid.minor = element_line(color = "grey90"),
+    panel.border = element_rect(color = "black", fill = NA),
+    axis.title = element_text(size = 13),
+    axis.text = element_text(size = 11)
+  )
+
+plot_days
+```
+
+```{r}
+#temperature
+plot_temp <- ggplot(pdp_temp, aes(x = temp_real, y = yhat)) +
+  geom_line(color = "black", linewidth = 1.2) +
+  geom_rug(
+    data = train_data,
+    aes(x = temp_real),
+    inherit.aes = FALSE,
+    sides = "b",
+    alpha = 0.5
+  ) +
+  labs(
+    x = "Temperature",
+    y = "Predicted number of bike rentals"
+  ) +
+  scale_y_continuous(
+    limits = c(0, 6000),
+    breaks = c(0, 2000, 4000)
+  ) +
+  theme_bw() +
+  theme(
+    panel.grid.major = element_line(color = "grey80"),
+    panel.grid.minor = element_line(color = "grey90"),
+    panel.border = element_rect(color = "black", fill = NA),
+    axis.title = element_text(size = 13),
+    axis.text = element_text(size = 11)
+  )
+
+plot_temp
+```
+
+```{r}
+#humidity
+plot_hum <- ggplot(pdp_hum, aes(x = hum_real, y = yhat)) +
+  geom_line(color = "black", linewidth = 1.2) +
+  geom_rug(
+    data = train_data,
+    aes(x = hum_real),
+    inherit.aes = FALSE,
+    sides = "b",
+    alpha = 0.5
+  ) +
+  labs(
+    x = "Humidity",
+    y = "Predicted number of bike rentals"
+  ) +
+  scale_y_continuous(
+    limits = c(0, 6000),
+    breaks = c(0, 2000, 4000)
+  ) +
+  theme_bw() +
+  theme(
+    panel.grid.major = element_line(color = "grey80"),
+    panel.grid.minor = element_line(color = "grey90"),
+    panel.border = element_rect(color = "black", fill = NA),
+    axis.title = element_text(size = 13),
+    axis.text = element_text(size = 11)
+  )
+
+plot_hum
+```
+
+```{r}
+#windspeed
+plot_wind <- ggplot(pdp_wind, aes(x = wind_real, y = yhat)) +
+  geom_line(color = "black", linewidth = 1.2) +
+  geom_rug(
+    data = train_data,
+    aes(x = wind_real),
+    inherit.aes = FALSE,
+    sides = "b",
+    alpha = 0.5
+  ) +
+  labs(
+    x = "Windspeed",
+    y = "Predicted number of bike rentals"
+  ) +
+  scale_y_continuous(
+    limits = c(0, 6000),
+    breaks = c(0, 2000, 4000)
+  ) +
+  theme_bw() +
+  theme(
+    panel.grid.major = element_line(color = "grey80"),
+    panel.grid.minor = element_line(color = "grey90"),
+    panel.border = element_rect(color = "black", fill = NA),
+    axis.title = element_text(size = 13),
+    axis.text = element_text(size = 11)
+  )
+plot_wind
+```
+
+## Ejercicio 2:
+
+```{r}
+#muestra aleatoria de 50 observaciones para PDP 2D
+set.seed(123)
+
+train_sample <- train_data %>%
+  sample_n(size = min(50, nrow(train_data)))
+
+predict_function <- function(object, newdata) {
+  predict(object, data = newdata)$predictions
+}
+
+#PDP 2D: Temperature + Humidity
+pdp_temp_hum <- pdp::partial(
+  object = rf_model,
+  pred.var = c("temp_real", "hum_real"),
+  train = train_sample,
+  pred.fun = predict_function,
+  grid.resolution = 30
+)
+
+#gráfico PDP 2D
+plot_pdp_2d <- ggplot(
+  pdp_temp_hum,
+  aes(
+    x = temp_real,
+    y = hum_real,
+    fill = yhat
+  )
+) +
+  geom_tile() +
+  geom_rug(
+  data = train_sample,
+  aes(x = temp_real, y = hum_real),
+  inherit.aes = FALSE,
+  sides = "bl",
+  alpha = 0.6
+) +
+  labs(
+    title = "2D Partial Dependence Plot - Temperature and Humidity",
+    x = "Temperature ºC",
+    y = "Humidity %",
+    fill = "Predicted bike count"
+  ) +
+  theme_bw()
+
+plot_pdp_2d
+```
+
+## Ejercicio 3:
+
+```{r}
+data <- read.csv('/Users/maralislu/Desktop/2º CUATRI/EDM/ACADEMIC WORKS/UNIT3/XAI3/kc_house_data.csv')
+
+house_data <- data %>%
+  select(
+    price,
+    bedrooms,
+    bathrooms,
+    sqft_living,
+    sqft_lot,
+    floors,
+    yr_built
+  ) %>%
+  na.omit()
+```
+
+```{r}
+#dividir en train y test
+set.seed(123)
+
+train_index <- sample(
+  1:nrow(house_data),
+  size = 0.8 * nrow(house_data)
+)
+
+train_data <- house_data[train_index, ]
+test_data <- house_data[-train_index, ]
+```
+
+```{r}
+#subset del train para calcular PDP entre 1000 y 2000 observaciones
+set.seed(123)
+
+train_sample <- train_data %>%
+  sample_n(size = min(1500, nrow(train_data)))
+
+#random forest
+set.seed(123)
+
+rf_model <- ranger(
+  price ~ .,
+  data = train_data,
+  num.trees = 500,
+  mtry = 3,
+  importance = "permutation"
+)
+```
+
+```{r}
+#métricas
+pred_test <- predict(rf_model, data = test_data)$predictions
+
+RMSE <- sqrt(mean((test_data$price - pred_test)^2))
+MAE <- mean(abs(test_data$price - pred_test))
+R2 <- cor(test_data$price, pred_test)^2
+```
+
+```{r}
+RMSE
+MAE
+R2
+```
+
+```{r}
+rf_model$variable.importance
+
+#importancia de variables
+var_imp <- data.frame(
+  variable = names(rf_model$variable.importance),
+  importance = rf_model$variable.importance
+)
+
+var_imp <- var_imp[order(var_imp$importance, decreasing = TRUE), ]
+
+ggplot(var_imp, aes(x = reorder(variable, importance), y = importance)) +
+  geom_col() +
+  coord_flip() +
+  labs(
+    title = "Variable Importance - Random Forest",
+    x = "Variable",
+    y = "Importance"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+#función PDP manual
+manual_pdp <- function(model, data, variable, grid_points = 20) {
+  
+  values <- seq(
+    min(data[[variable]], na.rm = TRUE),
+    max(data[[variable]], na.rm = TRUE),
+    length.out = grid_points
+  )
+  
+  pdp_result <- data.frame(
+    variable_value = values,
+    yhat = NA
+  )
+  
+  for (i in seq_along(values)) {
+    
+    new_data <- data
+    new_data[[variable]] <- values[i]
+    
+    predictions <- predict(model, data = new_data)$predictions
+    
+    pdp_result$yhat[i] <- mean(predictions)
+  }
+  
+  names(pdp_result)[1] <- variable
+  
+  return(pdp_result)
+}
+```
+
+```{r}
+#PDP
+pdp_bedrooms <- manual_pdp(
+  model = rf_model,
+  data = train_sample,
+  variable = "bedrooms",
+  grid_points = 20
+)
+
+pdp_bathrooms <- manual_pdp(
+  model = rf_model,
+  data = train_sample,
+  variable = "bathrooms",
+  grid_points = 20
+)
+
+pdp_sqft_living <- manual_pdp(
+  model = rf_model,
+  data = train_sample,
+  variable = "sqft_living",
+  grid_points = 20
+)
+
+pdp_floors <- manual_pdp(
+  model = rf_model,
+  data = train_sample,
+  variable = "floors",
+  grid_points = 20
+)
+```
+
+```{r}
+#Bedrooms
+plot_bedrooms <- ggplot(pdp_bedrooms, aes(x = bedrooms, y = yhat)) +
+  geom_line(color = "black", linewidth = 1.2) +
+  geom_rug(
+    data = train_sample,
+    aes(x = bedrooms),
+    inherit.aes = FALSE,
+    sides = "b",
+    alpha = 0.5
+  ) +
+  labs(
+    x = "Bedrooms",
+    y = "Predicted house price"
+  ) +
+  scale_y_continuous(
+    labels = scales::comma
+  ) +
+  theme_bw() +
+  theme(
+    panel.grid.major = element_line(color = "grey80"),
+    panel.grid.minor = element_line(color = "grey90"),
+    panel.border = element_rect(color = "black", fill = NA),
+    axis.title = element_text(size = 13),
+    axis.text = element_text(size = 11)
+  )
+
+plot_bedrooms
+```
+
+```{r}
+#Bathrooms
+plot_bathrooms <- ggplot(pdp_bathrooms, aes(x = bathrooms, y = yhat)) +
+  geom_line(color = "black", linewidth = 1.2) +
+  geom_rug(
+    data = train_sample,
+    aes(x = bathrooms),
+    inherit.aes = FALSE,
+    sides = "b",
+    alpha = 0.5
+  ) +
+  labs(
+    x = "Bathrooms",
+    y = "Predicted house price"
+  ) +
+  scale_y_continuous(
+    labels = scales::comma
+  ) +
+  theme_bw() +
+  theme(
+    panel.grid.major = element_line(color = "grey80"),
+    panel.grid.minor = element_line(color = "grey90"),
+    panel.border = element_rect(color = "black", fill = NA),
+    axis.title = element_text(size = 13),
+    axis.text = element_text(size = 11)
+  )
+
+plot_bathrooms
+```
+
+```{r}
+#Sqft Living
+plot_sqft_living <- ggplot(pdp_sqft_living, aes(x = sqft_living, y = yhat)) +
+  geom_line(color = "black", linewidth = 1.2) +
+  geom_rug(
+    data = train_sample,
+    aes(x = sqft_living),
+    inherit.aes = FALSE,
+    sides = "b",
+    alpha = 0.5
+  ) +
+  labs(
+    x = "Sqft living",
+    y = "Predicted house price"
+  ) +
+  scale_y_continuous(
+    labels = scales::comma
+  ) +
+  theme_bw() +
+  theme(
+    panel.grid.major = element_line(color = "grey80"),
+    panel.grid.minor = element_line(color = "grey90"),
+    panel.border = element_rect(color = "black", fill = NA),
+    axis.title = element_text(size = 13),
+    axis.text = element_text(size = 11)
+  )
+
+plot_sqft_living
+```
+
+```{r}
+#floors
+plot_floors <- ggplot(pdp_floors, aes(x = floors, y = yhat)) +
+  geom_line(color = "black", linewidth = 1.2) +
+  geom_rug(
+    data = train_sample,
+    aes(x = floors),
+    inherit.aes = FALSE,
+    sides = "b",
+    alpha = 0.5
+  ) +
+  labs(
+    x = "Floors",
+    y = "Predicted house price"
+  ) +
+  scale_y_continuous(
+    labels = scales::comma
+  ) +
+  theme_bw() +
+  theme(
+    panel.grid.major = element_line(color = "grey80"),
+    panel.grid.minor = element_line(color = "grey90"),
+    panel.border = element_rect(color = "black", fill = NA),
+    axis.title = element_text(size = 13),
+    axis.text = element_text(size = 11)
+  )
+
+plot_floors
+```
